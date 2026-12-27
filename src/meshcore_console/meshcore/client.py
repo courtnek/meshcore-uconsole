@@ -194,8 +194,8 @@ class MeshcoreClient(MeshcoreService):
         self._connect_lock = threading.RLock()
         self._pending_contacts: dict[str, MeshEventDict] = {}
         self._advert_timestamps: dict[str, int] = {}  # newest advert per public key
-        # Held DMs heard since the start: packet hash -> their sender's key if a
-        # pending contact's opens them, else its first byte (hex)
+        # Held DMs heard since the start, or named since: packet hash -> their
+        # sender's key if a pending contact's opens them, else its first byte (hex)
         self._unreadable: dict[str, str] = {}
         self._dismissed_senders: set[str] = set()  # the same keys and first bytes
         self._event_notify: Callable[[], None] | None = None
@@ -842,7 +842,6 @@ class MeshcoreClient(MeshcoreService):
             if key.startswith(prefix) and self._deliver_held([held], key, peer.display_name):
                 return
         is_new, dropped = self._held_messages.hold(packet_hash, prefix, held.received_at, data)
-        self._forget_unreadable(dropped)
         if not is_new:
             return
         sender = prefix
@@ -850,6 +849,7 @@ class MeshcoreClient(MeshcoreService):
             if key.startswith(prefix) and self._session.open_direct_message(payload, key):
                 sender = key
         self._note_unreadable(packet_hash, sender)
+        self._forget_unreadable(dropped)  # last: it may be the same sender's only other one
 
     def _note_unreadable(self, packet_hash: str, sender: str) -> None:
         """Remember whose a held DM is (key or first byte); announce somebody new."""
@@ -872,8 +872,7 @@ class MeshcoreClient(MeshcoreService):
     def _name_unknown_sender(self, public_key: str) -> None:
         """Find the held DMs of a contact that is waiting to be added."""
         for held in self._held_messages.for_sender(public_key[:2]):
-            # Rows from before the start are not in _unreadable: read them once added.
-            if self._unreadable.get(held.packet_hash, public_key) == public_key:
+            if self._unreadable.get(held.packet_hash) == public_key:
                 continue
             if self._session.open_direct_message(held.data["payload_hex"], public_key):
                 self._note_unreadable(held.packet_hash, public_key)

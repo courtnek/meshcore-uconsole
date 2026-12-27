@@ -300,6 +300,26 @@ def test_no_toast_for_a_message_read_in_the_same_batch(client, me) -> None:
     assert [t for t in toasts if t] == ["1 earlier message from Bob"]
 
 
+def test_a_pending_contact_is_named_after_a_restart(me, db_file, monkeypatch) -> None:
+    bob = LocalIdentity()
+    deliver(start(me, db_file, monkeypatch), dm(bob, me, "hi", 100))
+    client = start(me, db_file, monkeypatch)
+    client._settings.auto_add_contacts = False
+    assert client.unknown_senders() == []
+    events = deliver(client, advert(bob, "Bob"))
+    assert [s.name for s in client.unknown_senders()] == ["Bob"]
+    assert [d["name"] for d in of_type(events, EventType.UNKNOWN_SENDER)] == ["Bob"]
+
+
+def test_a_dismissed_sender_stays_quiet_when_the_store_is_full(client, me, monkeypatch) -> None:
+    monkeypatch.setattr(held_messages, "MAX_HELD", 1)
+    bob = LocalIdentity()
+    deliver(client, dm(bob, me, "hi", 100))
+    client.dismiss_unknown_senders()
+    events = deliver(client, dm(bob, me, "again", 200))
+    assert client.unknown_senders() == [] and not of_type(events, EventType.UNKNOWN_SENDER)
+
+
 def test_a_recovered_message_keeps_its_place_after_a_restart(me, db_file, monkeypatch) -> None:
     client = start(me, db_file, monkeypatch)
     bob, carol = LocalIdentity(), LocalIdentity()

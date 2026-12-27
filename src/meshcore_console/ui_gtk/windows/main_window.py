@@ -106,6 +106,7 @@ class MainWindow(Adw.ApplicationWindow):
         page = build_toolbar_page(header_bar, content_pane)
 
         self._toast_overlay = Adw.ToastOverlay.new()
+        self._sender_toasts: dict[tuple[str, str | None], Adw.Toast] = {}
         self._toast_overlay.set_child(page)
 
         self._content_stack.add_named(self._toast_overlay, "main")
@@ -815,7 +816,15 @@ class MainWindow(Adw.ApplicationWindow):
             elif etype in (EventType.UNKNOWN_SENDER, EventType.MESSAGES_RECOVERED):
                 senders = self._service.unknown_senders()
                 if text := held_message_toast(etype, event["data"], senders):
-                    self._toast_overlay.add_toast(new_toast(text))
+                    toast = new_toast(text)
+                    if etype == EventType.UNKNOWN_SENDER:
+                        sender = (event["data"]["key_prefix"], event["data"]["name"])
+                        self._sender_toasts[sender] = toast
+                    self._toast_overlay.add_toast(toast)
+        if self._sender_toasts:  # one may still wait behind another toast
+            current = {(s.key_prefix, s.name) for s in self._service.unknown_senders()}
+            for sender in self._sender_toasts.keys() - current:
+                self._sender_toasts.pop(sender).dismiss()
         self._service.flush_stores()
 
     def _safety_net_pump(self) -> bool:
