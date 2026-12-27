@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
+from meshcore_console.core.enums import EventType, PayloadType
 from meshcore_console.core.types import (
     EmitCallback,
     EventServiceProtocol,
@@ -71,9 +73,24 @@ def attach_dispatcher_callbacks(
             }
         )
 
-    # NOTE: set_packet_received_callback does not exist in openhop_core.
-    # Use set_raw_packet_callback (the real API) and emit both event types
-    # so downstream consumers (e.g. AnalyzerView) receive "packet" events.
+    async def on_handled_packet(packet: Any) -> None:
+        """A DM that no contact's key opened.  openhop_core calls this after its
+        routing and duplicate checks and after its handler, which marks the
+        packets it could decrypt."""
+        in_transit = packet.is_route_direct() and packet.get_path_hash_count() > 0
+        if in_transit or packet.is_marked_do_not_retransmit():
+            return
+        data = packet_to_dict(packet)
+        if data.get("payload_type_name") != PayloadType.TXT_MSG:
+            return
+        data["wire_hex"] = packet.write_to().hex()
+        received_at = datetime.now(UTC).isoformat()
+        emit({"type": EventType.UNREADABLE_DM, "received_at": received_at, "data": data})
+
+    dispatcher.set_packet_received_callback(on_handled_packet)
+
+    # The analyzer wants every copy heard, so "packet" events come from the raw
+    # callback, which runs before the duplicate check.
 
     async def _on_raw_packet_combined(
         packet: Any, raw_data: bytes, analysis: dict[str, Any] | None = None

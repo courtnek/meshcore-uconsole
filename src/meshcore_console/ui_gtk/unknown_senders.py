@@ -18,11 +18,10 @@ def held_message_toast(event_type: str, data: dict) -> str:
 
 def unknown_sender_text(senders: list[UnknownSender]) -> str:
     """The notice above the channels: who we can't read yet, and what to do."""
-    lines = [
-        f"{sender.name} messaged you. Add them in Peers > Pending to read it."
-        for sender in senders
-        if sender.name
-    ]
+    names = [sender.name for sender in senders if sender.name]
+    lines = [f"{name} messaged you. Add them in Peers > Pending to read it." for name in names[:2]]
+    if len(names) > 2:  # the notice must not push the chat off the screen
+        lines.append(f"{len(names) - 2} more messaged you. See Peers > Pending.")
     prefixes = [sender.key_prefix.upper() for sender in senders if not sender.name]
     if prefixes:
         shown = ", ".join(prefixes[:3])

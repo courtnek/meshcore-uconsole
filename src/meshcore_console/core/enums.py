@@ -78,6 +78,7 @@ class EventType(StrEnum):
     MESH_MESSAGE_NEW = "mesh.message.new"
 
     # DMs from nodes whose advert we have not heard (see meshcore/held_messages.py)
+    UNREADABLE_DM = "unreadable_dm"
     UNKNOWN_SENDER = "unknown_sender"
     MESSAGES_RECOVERED = "messages_recovered"
 

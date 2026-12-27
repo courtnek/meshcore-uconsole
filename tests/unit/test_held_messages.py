@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from openhop_core.node.handlers.advert import AdvertHandler
+from openhop_core.node.node import MeshNode
 from openhop_core.protocol import LocalIdentity, PacketBuilder
 
 from meshcore_console.core.enums import EventType
+from meshcore_console.core.models import Message
+from meshcore_console.meshcore import held_messages, state_store
 from meshcore_console.meshcore.client import MeshcoreClient
 from meshcore_console.meshcore.config import runtime_config_from_settings
 from meshcore_console.meshcore.db import MIGRATIONS, open_db
+from meshcore_console.meshcore.event_bridge import attach_dispatcher_callbacks
 from meshcore_console.meshcore.held_messages import MAX_HELD, HeldMessageStore, open_direct_message
 from meshcore_console.meshcore.packet_codec import packet_to_dict
 from meshcore_console.meshcore.settings import MeshcoreSettings
+from meshcore_console.meshcore.state_store import MessageStore
 from meshcore_console.mock import MockOpenHopCoreSession
 
 HEARD = "2026-12-26T23:19:42+00:00"
@@ -73,7 +78,7 @@ def dm(sender: LocalIdentity, to: LocalIdentity, text: str, ts: int, *, attempt=
         txt_type=txt_type,
         timestamp=ts,
     )
-    return {"type": EventType.PACKET, "received_at": HEARD, "data": packet_to_dict(packet)}
+    return {"type": EventType.UNREADABLE_DM, "received_at": HEARD, "data": packet_to_dict(packet)}
 
 
 def advert(sender: LocalIdentity, name: str) -> dict:
@@ -164,11 +169,126 @@ def test_another_node_with_the_same_first_byte_unlocks_nothing(client, me) -> No
     assert [(m.sender_id, m.body) for m in client.list_messages()] == [("Bob", "hi")]
 
 
-def test_a_known_contacts_dm_is_left_to_openhop_core(client, me) -> None:
+def test_a_dm_and_its_advert_in_one_batch(client, me) -> None:
+    """The radio saw the DM before the app had made a contact of the advert."""
     bob = LocalIdentity()
-    deliver(client, advert(bob, "Bob"))
-    events = deliver(client, dm(bob, me, "hi", 100))
+    events = deliver(client, advert(bob, "Bob"), dm(bob, me, "hi", 100))
+    assert [m.body for m in client.list_messages()] == ["hi"]
     assert client.unknown_senders() == [] and not of_type(events, EventType.UNKNOWN_SENDER)
+    assert client._held_messages.for_sender(bob.get_public_key().hex()[:2]) == []
+
+
+def hear(me: LocalIdentity, contacts: list, *packets) -> list[dict]:
+    """What the app is told when openhop_core receives ``packets``."""
+
+    class Radio:
+        def set_rx_callback(self, _callback) -> None:
+            pass
+
+        def get_last_rssi(self) -> int:
+            return -80
+
+        def get_last_snr(self) -> float:
+            return 5.0
+
+    book = SimpleNamespace(contacts=contacts)
+    events: list[dict] = []
+
+    async def receive() -> None:
+        node = MeshNode(Radio(), me, config={"node": {"name": "me"}}, contacts=book)
+        attach_dispatcher_callbacks(node=node, emit=events.append, logger=lambda _m: None)
+        for packet in packets:
+            await node.dispatcher._process_received_packet(packet.write_to())
+
+    asyncio.run(receive())
+    return [e for e in events if e["type"] == EventType.UNREADABLE_DM]
+
+
+def dm_packet(sender: LocalIdentity, to: LocalIdentity, *, route="flood", path=()):
+    contact = SimpleNamespace(
+        public_key=to.get_public_key().hex(), name="me", out_path=list(path), out_path_len=len(path)
+    )
+    return PacketBuilder.create_text_message(
+        contact, sender, "hi", message_type=route, timestamp=100
+    )[0]
+
+
+def test_only_what_openhop_core_could_not_deliver_is_reported(me) -> None:
+    bob = LocalIdentity()
+    packet = dm_packet(bob, me)
+    (event,) = hear(me, [], packet, packet)  # the second copy is a duplicate
+    assert event["data"]["payload_hex"] == packet.get_payload().hex()
+    assert event["data"]["wire_hex"] == packet.write_to().hex()
+    assert datetime.now(UTC) - datetime.fromisoformat(event["received_at"]) < timedelta(minutes=1)
+
+    known = SimpleNamespace(public_key=bob.get_public_key().hex(), name="Bob")
+    assert hear(me, [known], packet) == []
+
+
+def test_a_dm_still_on_its_way_is_not_reported(me) -> None:
+    """Overheard before its last hop, it may never arrive here."""
+    bob = LocalIdentity()
+    on_its_way = dm_packet(bob, me, route="direct", path=[0x42])
+    assert on_its_way.is_route_direct() and on_its_way.get_path_hash_count() == 1
+    assert hear(me, [], on_its_way) == []
+    assert len(hear(me, [], dm_packet(bob, me, route="direct"))) == 1
+
+
+@pytest.mark.parametrize("payload", ["", "{me}", "{me}e3", "{me}e3aabb", "{me}e3aabb" + "00" * 15])
+def test_malformed_frames_are_not_held(client, me, payload) -> None:
+    payload = payload.format(me=me.get_public_key().hex()[:2])
+    data = {"packet_hash": "AB" * 8, "payload_hex": payload}
+    deliver(client, {"type": EventType.UNREADABLE_DM, "received_at": HEARD, "data": data})
+    assert client.unknown_senders() == [] and client._held_messages.for_sender("e3") == []
+
+
+def test_a_contact_added_while_disconnected_is_read_after_connecting(client, me) -> None:
+    client._settings.auto_add_contacts = False
+    bob = LocalIdentity()
+    deliver(client, dm(bob, me, "hi", 100), advert(bob, "Bob"))
+    open_dm = client._session.open_direct_message
+    client._session.open_direct_message = lambda *_: None  # no identity while disconnected
+    assert client.add_pending_contact(bob.get_public_key().hex())
+    assert client.list_messages() == []
+
+    client._session.open_direct_message = open_dm
+    deliver(client, {"type": EventType.SESSION_CONNECTED, "data": {}})
+    assert [m.body for m in client.list_messages()] == ["hi"]
+    assert client.unknown_senders() == []
+
+
+def test_pending_senders_with_the_same_first_byte_keep_their_names(client, me) -> None:
+    client._settings.auto_add_contacts = False
+    bob = LocalIdentity()
+    carol = stranger_like(me, same_byte_as=bob)
+    deliver(client, dm(bob, me, "hi", 100), dm(carol, me, "hello", 100))
+    assert len(client.unknown_senders()) == 1  # all that is known is the byte
+    deliver(client, advert(bob, "Bob"), advert(carol, "Carol"))
+    assert sorted(s.name for s in client.unknown_senders()) == ["Bob", "Carol"]
+    assert client.add_pending_contact(bob.get_public_key().hex())
+    assert [s.name for s in client.unknown_senders()] == ["Carol"]
+
+
+def test_a_notice_goes_with_its_last_held_message(client, me, monkeypatch) -> None:
+    monkeypatch.setattr(held_messages, "MAX_HELD", 2)
+    first, *others = (LocalIdentity() for _ in range(3))
+    for sender in (first, *others):
+        deliver(client, dm(sender, me, "hi", 100))
+    prefixes = {s.get_public_key().hex()[:2] for s in others}
+    assert {s.key_prefix for s in client.unknown_senders()} == prefixes
+    assert len(client._unreadable) == 2
+
+
+def test_a_recovered_message_keeps_its_place_after_a_restart(me, db_file, monkeypatch) -> None:
+    client = start(me, db_file, monkeypatch)
+    bob, carol = LocalIdentity(), LocalIdentity()
+    deliver(client, dm(bob, me, "early", 100), advert(carol, "Carol"))
+    now = {"contact_pubkey": carol.get_public_key().hex(), "sender_name": "Carol"}
+    live = {**now, "message_text": "live", "txt_type": 0, "timestamp": 200}
+    deliver(client, {"type": EventType.MESH_MESSAGE_NEW, "data": live}, advert(bob, "Bob"))
+    shown = [m.body for m in client.list_messages()]
+    assert shown == ["live", "early"]
+    assert [m.body for m in start(me, db_file, monkeypatch).list_messages()] == shown
 
 
 def test_dms_between_others_are_ignored(client, me) -> None:
@@ -219,10 +339,40 @@ def test_cli_text_is_not_shown_as_chat(client, me) -> None:
 def test_the_store_is_bounded(tmp_path) -> None:
     store = HeldMessageStore(open_db(str(tmp_path / "test.db")))
     for i in range(MAX_HELD + 5):
-        assert store.hold(f"{i:016X}", "e3", HEARD, {"payload_hex": f"{i:02x}"})
-    assert not store.hold(f"{MAX_HELD:016X}", "e3", HEARD, {})  # already held
+        added, dropped = store.hold(f"{i:016X}", "e3", HEARD, {"payload_hex": f"{i:02x}"})
+        assert added and dropped == ([f"{i - MAX_HELD:016X}"] if i >= MAX_HELD else [])
+    assert store.hold(f"{MAX_HELD:016X}", "e3", HEARD, {}) == (False, [])  # already held
     held = store.for_sender("e3")
     assert len(held) == MAX_HELD and held[0].packet_hash == f"{5:016X}"
+
+
+def test_a_message_read_late_is_kept_in_a_full_thread(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(state_store, "MAX_MESSAGES", 2)
+    store = MessageStore(open_db(str(tmp_path / "test.db")))
+    heard = datetime.fromisoformat(HEARD)
+    for name, age in (("a", 0), ("b", 0), ("late", 5)):
+        store.append(Message(name, "Bob", name, created_at=heard - timedelta(days=age)))
+    assert [m.message_id for m in store.get_all()] == ["b", "late"]
+
+
+def test_migration_from_v12(tmp_path) -> None:
+    path = str(tmp_path / "test.db")
+    conn = open_db(path)
+    conn.execute("DROP TABLE held_messages")
+    conn.execute("ALTER TABLE messages DROP COLUMN recovered")
+    v12_insert = (
+        "INSERT INTO messages (message_id, sender_id, body, channel_id, created_at, is_outgoing) "
+        f"VALUES (?, 'Bob', 'hi', 'public', '{HEARD}', 0)"
+    )
+    conn.execute(v12_insert, ("old",))
+    conn.execute("UPDATE schema_version SET version = 12")
+    conn.commit()
+    conn.close()
+
+    conn = open_db(path)
+    assert HeldMessageStore(conn).hold("AB", "e3", HEARD, {}) == (True, [])
+    conn.execute(v12_insert, ("after a downgrade",))
+    assert [m.recovered for m in MessageStore(conn).get_all()] == [False, False]
 
 
 def test_migration_repeats_safely(tmp_path) -> None:

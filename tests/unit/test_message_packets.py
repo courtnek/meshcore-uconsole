@@ -34,6 +34,7 @@ async def test_packet_fields_survive_message_reload_and_packet_pruning(tmp_path)
     events = []
     dispatcher = SimpleNamespace()
     dispatcher.set_raw_packet_callback = lambda fn: setattr(dispatcher, "receive", fn)
+    dispatcher.set_packet_received_callback = lambda _fn: None
     attach_dispatcher_callbacks(
         node=SimpleNamespace(dispatcher=dispatcher), emit=events.append, logger=lambda _: None
     )

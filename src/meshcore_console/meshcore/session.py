@@ -826,9 +826,8 @@ class OpenHopCoreSession:
 
     def open_direct_message(self, payload_hex: str, public_key: str) -> dict[str, Any] | None:
         """Decrypt a TXT_MSG payload sent to us, if ``public_key`` is its sender's."""
-        if self._identity is None:
-            return None
-        return open_direct_message(self._identity, payload_hex, public_key)
+        identity = self._identity  # a disconnect on another thread clears it
+        return open_direct_message(identity, payload_hex, public_key) if identity else None
 
     def get_public_key(self) -> str | None:
         """Return this node's public key as a hex string, or None if unavailable."""

@@ -32,20 +32,25 @@ class HeldMessageStore:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
-    def hold(self, packet_hash: str, sender_prefix: str, received_at: str, data: dict) -> bool:
-        """Keep a packet. False if this packet (another copy of it) is already held."""
+    def hold(
+        self, packet_hash: str, sender_prefix: str, received_at: str, data: dict
+    ) -> tuple[bool, list[str]]:
+        """Keep a packet: whether it is new, and the hashes of those dropped for it."""
         added = self._conn.execute(
             "INSERT OR IGNORE INTO held_messages (packet_hash, sender_prefix, received_at, data) "
             "VALUES (?, ?, ?, ?)",
             (packet_hash, sender_prefix, received_at, json.dumps(data, default=str)),
         ).rowcount
-        self._conn.execute(
-            "DELETE FROM held_messages WHERE id NOT IN "
-            "(SELECT id FROM held_messages ORDER BY id DESC LIMIT ?)",
-            (MAX_HELD,),
-        )
-        self._conn.commit()
-        return added > 0
+        dropped = self._conn.execute(
+            "SELECT packet_hash FROM held_messages ORDER BY id DESC LIMIT -1 OFFSET ?", (MAX_HELD,)
+        ).fetchall()
+        self.remove([row[0] for row in dropped])
+        return added > 0, [row[0] for row in dropped]
+
+    def sender_prefixes(self) -> set[str]:
+        return {
+            row[0] for row in self._conn.execute("SELECT DISTINCT sender_prefix FROM held_messages")
+        }
 
     def for_sender(self, sender_prefix: str) -> list[HeldMessage]:
         """Packets whose sender's key starts with this byte (hex), oldest first."""
@@ -61,6 +66,12 @@ class HeldMessageStore:
             "DELETE FROM held_messages WHERE packet_hash = ?", [(h,) for h in packet_hashes]
         )
         self._conn.commit()
+
+
+def is_dm_payload(payload_hex: str) -> bool:
+    """Dest hash, source hash, 2-byte MAC and at least one whole AES block."""
+    size = len(payload_hex) // 2 - 4
+    return size >= 16 and size % 16 == 0
 
 
 def open_direct_message(identity: LocalIdentity, payload_hex: str, public_key: str) -> dict | None:

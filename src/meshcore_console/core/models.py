@@ -116,7 +116,6 @@ class UnknownSender:
 
     key_prefix: str  # first byte of their key (hex): all that a DM says about them
     name: str | None = None  # known if their contact is waiting to be added
-    packet_hashes: set[str] = field(default_factory=set, repr=False)
 
 
 @dataclass(slots=True)

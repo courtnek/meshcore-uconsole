@@ -50,7 +50,7 @@ class MessageStore:
             self._conn.execute(
                 "DELETE FROM messages WHERE message_id IN "
                 "(SELECT message_id FROM messages WHERE channel_id = ? "
-                "ORDER BY created_at ASC LIMIT ?)",
+                "ORDER BY rowid LIMIT ?)",
                 (message.channel_id, count - MAX_MESSAGES),
             )
         self._conn.commit()
@@ -59,9 +59,11 @@ class MessageStore:
         pass
 
     def get_all(self) -> list[Message]:
+        """In the order they were added, as the running app shows them: a message
+        that was read late has an earlier time than those before it."""
         rows = self._conn.execute(
             "SELECT message_id, sender_id, body, channel_id, created_at, "
-            "is_outgoing, path_len, snr, rssi, path_hops, packet_data, recovered FROM messages ORDER BY created_at"
+            "is_outgoing, path_len, snr, rssi, path_hops, packet_data, recovered FROM messages ORDER BY rowid"
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
@@ -69,7 +71,7 @@ class MessageStore:
         rows = self._conn.execute(
             "SELECT message_id, sender_id, body, channel_id, created_at, "
             "is_outgoing, path_len, snr, rssi, path_hops, packet_data, recovered FROM messages "
-            "WHERE channel_id = ? ORDER BY created_at",
+            "WHERE channel_id = ? ORDER BY rowid",
             (channel_id,),
         ).fetchall()
         return (

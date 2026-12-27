@@ -9,6 +9,8 @@ def test_notice_names_only_whom_it_can() -> None:
     assert text.startswith("Zed messaged you.") and "key starts with E3)" in text
     many = unknown_sender_text([UnknownSender(f"0{i}") for i in range(5)])
     assert "00, 01, 02 and 2 more" in many
+    named = unknown_sender_text([UnknownSender("e3", name=f"N{i}") for i in range(30)])
+    assert named.count("\n") == 2 and named.endswith("28 more messaged you. See Peers > Pending.")
 
 
 def test_toasts() -> None:
