@@ -9,6 +9,7 @@ from meshcore_console.core.models import (
     Message,
     Peer,
     RepeaterLoginState,
+    UnknownSender,
 )
 from meshcore_console.core.types import MeshEventDict, SendResultDict
 
@@ -33,6 +34,16 @@ class MeshcoreService(Protocol):
         ...
 
     def add_pending_contact(self, public_key: str) -> bool: ...
+
+    def unknown_senders(self) -> list[UnknownSender]:
+        """Who sent us DMs this session that need an advert before we can read them."""
+        ...
+
+    def dismiss_unknown_senders(self) -> None:
+        """Stop announcing the current unknown senders until the app restarts.
+
+        Their messages are still held and delivered when their advert arrives."""
+        ...
 
     def list_messages(self, limit: int = 50) -> list[Message]: ...
 

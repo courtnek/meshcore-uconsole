@@ -839,3 +839,10 @@ button.map-control-button:checked:hover {
   padding: 2px 8px;
   min-height: 24px;
 }
+
+.unknown-sender-notice {
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: @mc_text;
+  background: alpha(@mc_warn, 0.15);
+}

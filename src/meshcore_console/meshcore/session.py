@@ -53,6 +53,7 @@ from .discovery import (
     wants_node_type,
 )
 from .event_bridge import attach_dispatcher_callbacks, attach_event_service_subscriber
+from .held_messages import open_direct_message
 from .operations import (
     request_owner_info,
     request_repeater_data,
@@ -822,6 +823,12 @@ class OpenHopCoreSession:
     @property
     def contact_book(self) -> ContactBook:
         return self._contact_book
+
+    def open_direct_message(self, payload_hex: str, public_key: str) -> dict[str, Any] | None:
+        """Decrypt a TXT_MSG payload sent to us, if ``public_key`` is its sender's."""
+        if self._identity is None:
+            return None
+        return open_direct_message(self._identity, payload_hex, public_key)
 
     def get_public_key(self) -> str | None:
         """Return this node's public key as a hex string, or None if unavailable."""

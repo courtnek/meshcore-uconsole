@@ -19,6 +19,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk
 from gi.repository import Pango
 
+from meshcore_console.core.enums import EventType
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.meshcore.discovery import summarize
 from meshcore_console.platform.conflicts import ConflictError, ConflictReport
@@ -29,6 +30,7 @@ from meshcore_console.ui_gtk.compat import (
     present_dialog,
 )
 from meshcore_console.ui_gtk.state import UiEventStore
+from meshcore_console.ui_gtk.unknown_senders import held_message_toast
 from meshcore_console.ui_gtk.widgets.advert_panel import AdvertPanel
 from meshcore_console.ui_gtk.widgets import ConflictScreen, LoadingScreen, StatusPill
 
@@ -810,6 +812,8 @@ class MainWindow(Adw.ApplicationWindow):
                 if self._service.get_settings().show_radio_error_toasts:
                     self._toast_overlay.add_toast(new_toast(msg))
                 self._flash_radio_error()
+            elif etype in (EventType.UNKNOWN_SENDER, EventType.MESSAGES_RECOVERED):
+                self._toast_overlay.add_toast(new_toast(held_message_toast(etype, event["data"])))
         self._service.flush_stores()
 
     def _safety_net_pump(self) -> bool:

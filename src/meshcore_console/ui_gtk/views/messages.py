@@ -23,6 +23,7 @@ from meshcore_console.ui_gtk.compat import (
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.state import UiEventStore
+from meshcore_console.ui_gtk.unknown_senders import unknown_sender_text
 from meshcore_console.ui_gtk.views.analyzer import AnalyzerView, PacketDetails, PacketRecord
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.widgets import (
@@ -121,6 +122,19 @@ class MessagesView(Gtk.Box):
         self._sending = False
         self._last_message_date: str | None = None
         self._selected_bubble: Gtk.Button | None = None
+
+        # DMs held until their sender's advert arrives
+        self._unknown_notice = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._unknown_notice.add_css_class("unknown-sender-notice")
+        self._unknown_label = Gtk.Label(xalign=0)
+        self._unknown_label.set_hexpand(True)
+        self._unknown_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self._unknown_notice.append(self._unknown_label)
+        dismiss = Gtk.Button.new_with_label("Dismiss")
+        dismiss.set_valign(Gtk.Align.CENTER)
+        dismiss.connect("clicked", self._on_dismiss_unknown)
+        self._unknown_notice.append(dismiss)
+        self.append(self._unknown_notice)
 
         # Main content area (channels + chat)
         split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -307,11 +321,13 @@ class MessagesView(Gtk.Box):
         self._pending_read = False
         self.connect("map", self._on_thread_visible)
         self._reload_channels()
+        self._refresh_unknown_notice()
         self._refresh_compose_state()
         self._event_store.connect("events-available", lambda _store: self._poll_messages())
 
     def _poll_messages(self) -> bool:
         """Check for new messages/channels and refresh if changed."""
+        self._refresh_unknown_notice()
         channels = self._service.list_channels()
         ids = {channel.channel_id for channel in channels}
         if not ids.issuperset(self._unread_labels):
@@ -349,6 +365,16 @@ class MessagesView(Gtk.Box):
                     self._mark_read_when_visible()
         self._refresh_compose_state()
         return True
+
+    def _refresh_unknown_notice(self) -> None:
+        senders = self._service.unknown_senders()
+        self._unknown_label.set_text(unknown_sender_text(senders))
+        self._unknown_notice.set_visible(bool(senders))
+
+    def _on_dismiss_unknown(self, _button: Gtk.Button) -> None:
+        self._service.dismiss_unknown_senders()
+        self._refresh_unknown_notice()
+        self._entry.grab_focus()
 
     def _scroll_to_bottom(self) -> bool:
         adj = self._scroll.get_vadjustment()
@@ -698,6 +724,8 @@ class MessagesView(Gtk.Box):
         time_label = "Sent:" if message.is_outgoing else "Received:"
         time_value = to_local(message.created_at).strftime("%b %d, %Y at %I:%M %p")
         self._details_box.append(DetailRow(time_label, time_value))
+        if message.recovered:
+            self._details_box.append(DetailRow("Read late:", "Their advert came afterwards"))
 
         # SNR (only for incoming)
         if not message.is_outgoing and message.snr is not None:

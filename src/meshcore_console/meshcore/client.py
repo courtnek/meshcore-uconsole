@@ -25,6 +25,7 @@ from meshcore_console.core.models import (
     Message,
     Peer,
     RepeaterLoginState,
+    UnknownSender,
     dm_channel_id,
     dm_thread_key,
     is_dm_channel_id,
@@ -47,6 +48,7 @@ from meshcore_console.meshcore.discovery import (
     is_placeholder_for,
     placeholder_name,
 )
+from meshcore_console.meshcore.held_messages import HeldMessageStore
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
 from meshcore_console.meshcore.operations import strip_cli_tag
 from meshcore_console.meshcore.text import repair_utf8
@@ -97,6 +99,7 @@ def _propagate_routing_fields(packet_data: dict, handler_data: dict) -> None:
 
 
 # MeshCore TXT_MSG types (flags >> 2)
+TXT_TYPE_PLAIN = 0
 TXT_TYPE_CLI_DATA = 1  # a CLI command or reply
 TXT_TYPE_SIGNED_PLAIN = 2  # room-server post: 4-byte author key prefix + text
 
@@ -187,6 +190,8 @@ class MeshcoreClient(MeshcoreService):
         self._connect_lock = threading.RLock()
         self._pending_contacts: dict[str, MeshEventDict] = {}
         self._advert_timestamps: dict[str, int] = {}  # newest advert per public key
+        self._unknown_senders: dict[str, UnknownSender] = {}  # by first key byte (hex)
+        self._dismissed_senders: set[str] = set()
         self._event_notify: Callable[[], None] | None = None
         # deque: worker threads append while the GTK thread drains it
         self._event_buffer: deque[MeshEventDict] = deque()
@@ -200,6 +205,7 @@ class MeshcoreClient(MeshcoreService):
         self._settings_store = settings_store or SettingsStore(self._db)
         self._packet_store = packet_store or PacketStore(self._db)
         self._message_store = message_store or MessageStore(self._db)
+        self._held_messages = HeldMessageStore(self._db)
         self._peer_store = peer_store or PeerStore(self._db)
         self._channel_store = channel_store or UIChannelStore(self._db)
         self._repeater_password_store = RepeaterPasswordStore(self._db)
@@ -786,6 +792,116 @@ class MeshcoreClient(MeshcoreService):
         if len(self._pending_contacts) >= MAX_PENDING_CONTACTS:
             del self._pending_contacts[next(iter(self._pending_contacts))]
         self._pending_contacts[key] = {**data, "name": name}
+        self._name_unknown_sender(key, name)
+
+    # -- DMs we cannot read yet (see held_messages.py) ----------------------
+
+    def unknown_senders(self) -> list[UnknownSender]:
+        return [
+            sender
+            for prefix, sender in self._unknown_senders.items()
+            if prefix not in self._dismissed_senders
+        ]
+
+    def dismiss_unknown_senders(self) -> None:
+        self._dismissed_senders.update(self._unknown_senders)
+
+    def _hold_unreadable_dm(self, event: MeshEventDict) -> None:
+        """Keep a DM addressed to us that no known contact's key opens.
+
+        Addresses are one byte, so about 1 in 256 DMs between others looks like
+        ours too: this is only a likely message, and the UI says so.
+        """
+        data = event["data"]
+        payload = data.get("payload_hex") or ""
+        packet_hash = data.get("packet_hash")
+        self_key = self.get_self_public_key()
+        if not packet_hash or not self_key or payload[:2] != self_key[:2].lower():
+            return
+        prefix = payload[2:4]
+        for peer in self._peers.values():
+            key = (peer.public_key or "").lower()
+            if key.startswith(prefix) and self._session.open_direct_message(payload, key):
+                return  # openhop_core delivers this one
+        received_at = event.get("received_at") or datetime.now(UTC).isoformat()
+        if not self._held_messages.hold(packet_hash, prefix, received_at, data):
+            return
+        is_new = prefix not in self._unknown_senders
+        sender = self._unknown_senders.setdefault(prefix, UnknownSender(prefix))
+        sender.packet_hashes.add(packet_hash)
+        for key, contact in list(self._pending_contacts.items()):
+            self._name_unknown_sender(key, contact["name"])
+        if is_new and sender.name is None:
+            self._announce_unknown_sender(sender)
+
+    def _announce_unknown_sender(self, sender: UnknownSender) -> None:
+        if sender.key_prefix not in self._dismissed_senders:
+            self._append_event(
+                {
+                    "type": EventType.UNKNOWN_SENDER,
+                    "data": {"key_prefix": sender.key_prefix, "name": sender.name},
+                }
+            )
+
+    def _name_unknown_sender(self, public_key: str, name: str) -> None:
+        """Name an unknown sender whose contact turns out to be waiting to be added."""
+        sender = self._unknown_senders.get(public_key[:2])
+        if sender is None or sender.name == name:
+            return
+        for held in self._held_messages.for_sender(sender.key_prefix):
+            if self._session.open_direct_message(held.data["payload_hex"], public_key):
+                sender.name = name
+                self._announce_unknown_sender(sender)
+                return
+
+    def _recover_held_messages(self, public_key: str, peer_name: str) -> None:
+        """Deliver the held DMs that a newly learned key opens."""
+        prefix = public_key[:2]
+        held_messages = self._held_messages.for_sender(prefix)
+        if not held_messages:
+            return
+        opened: list[str] = []
+        delivered = {message.message_id for message in self._messages}
+        count = 0
+        for held in held_messages:
+            text = self._session.open_direct_message(held.data["payload_hex"], public_key)
+            if text is None:
+                continue
+            opened.append(held.packet_hash)
+            data = {
+                **{key: held.data.get(key) for key in _ROUTING_FIELDS},
+                **text,
+                "contact_pubkey": public_key,
+                "sender_name": peer_name,
+                "packet_data": held.data,
+                "held_since": datetime.fromisoformat(held.received_at),
+            }
+            message_id = dm_message_id(data)
+            # CLI text is an old command or reply, not a chat message.
+            if text["txt_type"] not in (TXT_TYPE_PLAIN, TXT_TYPE_SIGNED_PLAIN):
+                continue
+            if not text["text"] or message_id in delivered:
+                continue
+            delivered.add(message_id)
+            self._process_message_event(data, event_type=EventType.MESH_MESSAGE_NEW)
+            count += 1
+        if not opened:
+            return
+        self._held_messages.remove(opened)
+        sender = self._unknown_senders.get(prefix)
+        if sender is not None:
+            sender.packet_hashes.difference_update(opened)
+            sender.name = None
+            if not sender.packet_hashes:
+                del self._unknown_senders[prefix]
+                self._dismissed_senders.discard(prefix)
+        if count:
+            self._append_event(
+                {
+                    "type": EventType.MESSAGES_RECOVERED,
+                    "data": {"peer_name": peer_name, "count": count},
+                }
+            )
 
     def _make_room_for_peer(self) -> bool:
         """Keep the peer list bounded, like firmware's fixed contact table.
@@ -1020,6 +1136,10 @@ class MeshcoreClient(MeshcoreService):
         # the decrypted content, so we route messages exclusively from those.
         if event_type in (EventType.MESH_CHANNEL_MESSAGE_NEW, EventType.MESH_MESSAGE_NEW):
             self._process_message_event(data, event_type=event_type)
+        elif (
+            event_type == EventType.PACKET and data.get("payload_type_name") == PayloadType.TXT_MSG
+        ):
+            self._hold_unreadable_dm(event)
 
     def _process_advert_event(self, data: MeshEventDict, *, approved: bool = False) -> None:
         """Process an advert event and update or create peer."""
@@ -1159,6 +1279,7 @@ class MeshcoreClient(MeshcoreService):
             self._pending_contacts.pop(public_key, None)
             if advert_ts is not None:
                 self._advert_timestamps[public_key] = advert_ts
+            self._recover_held_messages(public_key, peer_name)
 
     def _update_existing_peer(
         self,
@@ -1309,9 +1430,10 @@ class MeshcoreClient(MeshcoreService):
             sender_id=author,
             body=message_text,
             channel_id=channel_name,
-            created_at=datetime.now(UTC),
+            created_at=data.get("held_since") or datetime.now(UTC),
             is_outgoing=False,
             packet_data=data.get("packet_data"),
+            recovered="held_since" in data,
             path_len=path_len,
             path_hops=list(path_hops) if path_hops else [],
             snr=float(snr) if snr is not None else None,

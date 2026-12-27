@@ -18,6 +18,7 @@ from meshcore_console.core.models import (
     Message,
     Peer,
     RepeaterLoginState,
+    UnknownSender,
     dm_channel_id,
 )
 from meshcore_console.core.map_view import valid_coordinates
@@ -48,6 +49,7 @@ class MockMeshcoreClient(MeshcoreService):
         self._gps_provider = MockGps()
         self._connected = True
         self._event_notify: Callable[[], None] | None = None
+        self._unknown_senders: list[UnknownSender] = []
         self._event_buffer: deque[dict] = deque()
         self._event_history: list[dict] = []
         self._map_view: tuple[float, float, float] | None = None
@@ -112,6 +114,12 @@ class MockMeshcoreClient(MeshcoreService):
 
     def add_pending_contact(self, public_key: str) -> bool:
         return False
+
+    def unknown_senders(self) -> list[UnknownSender]:
+        return list(self._unknown_senders)
+
+    def dismiss_unknown_senders(self) -> None:
+        self._unknown_senders.clear()
 
     def list_peers(self) -> list[Peer]:
         return sorted(self._peers.values(), key=lambda p: p.display_name)

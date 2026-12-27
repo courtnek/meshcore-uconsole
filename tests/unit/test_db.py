@@ -49,6 +49,7 @@ EXPECTED_TABLES = {
     "messages",
     "packets",
     "repeater_passwords",
+    "held_messages",
 }
 
 EXPECTED_COLUMNS = {
@@ -82,8 +83,10 @@ EXPECTED_COLUMNS = {
         "rssi",
         "path_hops",
         "packet_data",
+        "recovered",
     ],
     "packets": ["id", "received_at", "data"],
+    "held_messages": ["id", "packet_hash", "sender_prefix", "received_at", "data"],
 }
 
 

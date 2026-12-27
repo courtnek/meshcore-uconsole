@@ -146,6 +146,10 @@ class MockOpenHopCoreSession:
     def close(self) -> None:
         pass
 
+    def open_direct_message(self, payload_hex: str, public_key: str) -> dict | None:
+        """Mock packets carry no real encrypted payloads."""
+        return None
+
     def get_public_key(self) -> str | None:
         """Return a mock public key for testing."""
         return "6b547fd13630e0f7a6b167df23b9876543210abcdef0123456789abcdef0a619"

@@ -106,6 +106,17 @@ class Message:
     delivered: bool | None = None
     # Packet fields captured before the rolling analyzer history expires.
     packet_data: dict | None = field(default=None, repr=False)
+    # Unreadable when heard (at created_at), decrypted once the sender's advert came.
+    recovered: bool = False
+
+
+@dataclass(slots=True)
+class UnknownSender:
+    """Somebody whose DMs we hold but cannot read without their advert."""
+
+    key_prefix: str  # first byte of their key (hex): all that a DM says about them
+    name: str | None = None  # known if their contact is waiting to be added
+    packet_hashes: set[str] = field(default_factory=set, repr=False)
 
 
 @dataclass(slots=True)

@@ -1,0 +1,24 @@
+from meshcore_console.core.enums import EventType
+from meshcore_console.core.models import UnknownSender
+from meshcore_console.ui_gtk.unknown_senders import held_message_toast, unknown_sender_text
+
+
+def test_notice_names_only_whom_it_can() -> None:
+    assert unknown_sender_text([]) == ""
+    text = unknown_sender_text([UnknownSender("e3"), UnknownSender("5a", name="Zed")])
+    assert text.startswith("Zed messaged you.") and "key starts with E3)" in text
+    many = unknown_sender_text([UnknownSender(f"0{i}") for i in range(5)])
+    assert "00, 01, 02 and 2 more" in many
+
+
+def test_toasts() -> None:
+    late = EventType.MESSAGES_RECOVERED
+    assert held_message_toast(late, {"peer_name": "Bob", "count": 1}) == (
+        "1 earlier message from Bob"
+    )
+    assert held_message_toast(late, {"peer_name": "Bob", "count": 2}) == (
+        "2 earlier messages from Bob"
+    )
+    unknown = EventType.UNKNOWN_SENDER
+    assert "Zed" in held_message_toast(unknown, {"key_prefix": "5a", "name": "Zed"})
+    assert "advert" in held_message_toast(unknown, {"key_prefix": "5a", "name": None})

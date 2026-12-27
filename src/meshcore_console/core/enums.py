@@ -77,6 +77,10 @@ class EventType(StrEnum):
     MESH_CHANNEL_MESSAGE_NEW = "mesh.channel.message.new"
     MESH_MESSAGE_NEW = "mesh.message.new"
 
+    # DMs from nodes whose advert we have not heard (see meshcore/held_messages.py)
+    UNKNOWN_SENDER = "unknown_sender"
+    MESSAGES_RECOVERED = "messages_recovered"
+
 
 class AnalyzerFilter(StrEnum):
     """Filter options for the analyzer view.

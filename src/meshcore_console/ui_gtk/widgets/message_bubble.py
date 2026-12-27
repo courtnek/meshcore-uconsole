@@ -98,6 +98,8 @@ class MessageBubble(Gtk.Box):
 
         # Meta line (sender for incoming, time for all)
         local_time = to_local(message.created_at).strftime("%H:%M")
+        if message.recovered:
+            local_time += " (read late)"
         if message.is_outgoing:
             meta_text = local_time
         else:

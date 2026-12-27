@@ -120,7 +120,22 @@ MIGRATIONS: list[tuple[str, ...]] = [
     (),
     # v11 -> v12: keep the associated frame as long as its message.
     (),
+    # v12 -> v13: hold DMs that can't be decrypted until the sender's advert
+    # arrives, and mark the messages read that way; see _add_held_messages().
+    (),
 ]
+
+
+def _add_held_messages(conn: sqlite3.Connection) -> None:
+    if "recovered" not in {row[1] for row in conn.execute("PRAGMA table_info(messages)")}:
+        conn.execute("ALTER TABLE messages ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0")
+    conn.execute("""CREATE TABLE IF NOT EXISTS held_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        packet_hash TEXT NOT NULL UNIQUE,
+        sender_prefix TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    )""")
 
 
 def _add_message_packets(conn: sqlite3.Connection) -> None:
@@ -324,6 +339,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             _key_dm_threads(conn)
         if current < 12:
             _add_message_packets(conn)
+        if current < 13:
+            _add_held_messages(conn)
         conn.execute("UPDATE schema_version SET version = ?", (target,))
     except BaseException:
         conn.rollback()
