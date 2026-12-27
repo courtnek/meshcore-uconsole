@@ -48,7 +48,11 @@ from meshcore_console.meshcore.discovery import (
     is_placeholder_for,
     placeholder_name,
 )
-from meshcore_console.meshcore.held_messages import HeldMessageStore, is_dm_payload
+from meshcore_console.meshcore.held_messages import (
+    HeldMessage,
+    HeldMessageStore,
+    is_dm_payload,
+)
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
 from meshcore_console.meshcore.operations import strip_cli_tag
 from meshcore_console.meshcore.text import repair_utf8
@@ -831,16 +835,16 @@ class MeshcoreClient(MeshcoreService):
         if not is_dm_payload(payload):
             return
         prefix = payload[2:4]
-        is_new, dropped = self._held_messages.hold(packet_hash, prefix, event["received_at"], data)
-        self._forget_unreadable(dropped)
-        if not is_new:
-            return
+        held = HeldMessage(packet_hash, event["received_at"], data)
         # The radio may have heard it before we got to its sender's advert.
         for peer in list(self._peers.values()):
             key = (peer.public_key or "").lower()
-            if key.startswith(prefix) and self._session.open_direct_message(payload, key):
-                self._recover_held_messages(key, peer.display_name)
+            if key.startswith(prefix) and self._deliver_held([held], key, peer.display_name):
                 return
+        is_new, dropped = self._held_messages.hold(packet_hash, prefix, held.received_at, data)
+        self._forget_unreadable(dropped)
+        if not is_new:
+            return
         sender = prefix
         for key in self._pending_contacts:
             if key.startswith(prefix) and self._session.open_direct_message(payload, key):
@@ -885,10 +889,15 @@ class MeshcoreClient(MeshcoreService):
 
     def _recover_held_messages(self, public_key: str, peer_name: str) -> None:
         """Deliver the held DMs that a newly learned key opens."""
-        prefix = public_key[:2]
-        held_messages = self._held_messages.for_sender(prefix)
-        if not held_messages:
-            return
+        held_messages = self._held_messages.for_sender(public_key[:2])
+        if opened := self._deliver_held(held_messages, public_key, peer_name):
+            self._held_messages.remove(opened)
+            self._forget_unreadable(opened)
+
+    def _deliver_held(
+        self, held_messages: list[HeldMessage], public_key: str, peer_name: str
+    ) -> list[str]:
+        """Put the DMs that this key opens in their thread; returns their hashes."""
         opened: list[str] = []
         delivered = {message.message_id for message in self._messages}
         count = 0
@@ -914,10 +923,6 @@ class MeshcoreClient(MeshcoreService):
             delivered.add(message_id)
             self._process_message_event(data, event_type=EventType.MESH_MESSAGE_NEW)
             count += 1
-        if not opened:
-            return
-        self._held_messages.remove(opened)
-        self._forget_unreadable(opened)
         if count:
             self._append_event(
                 {
@@ -925,6 +930,7 @@ class MeshcoreClient(MeshcoreService):
                     "data": {"peer_name": peer_name, "count": count},
                 }
             )
+        return opened
 
     def _make_room_for_peer(self) -> bool:
         """Keep the peer list bounded, like firmware's fixed contact table.

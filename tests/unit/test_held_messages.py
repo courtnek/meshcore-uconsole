@@ -23,6 +23,7 @@ from meshcore_console.meshcore.packet_codec import packet_to_dict
 from meshcore_console.meshcore.settings import MeshcoreSettings
 from meshcore_console.meshcore.state_store import MessageStore
 from meshcore_console.mock import MockOpenHopCoreSession
+from meshcore_console.ui_gtk.unknown_senders import held_message_toast
 
 HEARD = "2026-12-26T23:19:42+00:00"
 
@@ -277,6 +278,26 @@ def test_a_notice_goes_with_its_last_held_message(client, me, monkeypatch) -> No
     prefixes = {s.get_public_key().hex()[:2] for s in others}
     assert {s.key_prefix for s in client.unknown_senders()} == prefixes
     assert len(client._unreadable) == 2
+
+
+def test_a_readable_dm_drops_no_unread_one(client, me, monkeypatch) -> None:
+    monkeypatch.setattr(held_messages, "MAX_HELD", 1)
+    alice, bob = LocalIdentity(), LocalIdentity()
+    deliver(client, dm(alice, me, "unread", 100))
+    deliver(client, advert(bob, "Bob"), dm(bob, me, "hi", 100))
+    deliver(client, advert(alice, "Alice"))
+    assert [m.body for m in client.list_messages()] == ["hi", "unread"]
+
+
+def test_no_toast_for_a_message_read_in_the_same_batch(client, me) -> None:
+    bob = LocalIdentity()
+    events = deliver(client, dm(bob, me, "hi", 100), advert(bob, "Bob"))
+    toasts = [
+        held_message_toast(e["type"], e["data"], client.unknown_senders())
+        for e in events
+        if e["type"] in (EventType.UNKNOWN_SENDER, EventType.MESSAGES_RECOVERED)
+    ]
+    assert [t for t in toasts if t] == ["1 earlier message from Bob"]
 
 
 def test_a_recovered_message_keeps_its_place_after_a_restart(me, db_file, monkeypatch) -> None:

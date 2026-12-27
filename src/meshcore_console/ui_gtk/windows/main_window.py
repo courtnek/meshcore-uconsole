@@ -813,7 +813,9 @@ class MainWindow(Adw.ApplicationWindow):
                     self._toast_overlay.add_toast(new_toast(msg))
                 self._flash_radio_error()
             elif etype in (EventType.UNKNOWN_SENDER, EventType.MESSAGES_RECOVERED):
-                self._toast_overlay.add_toast(new_toast(held_message_toast(etype, event["data"])))
+                senders = self._service.unknown_senders()
+                if text := held_message_toast(etype, event["data"], senders):
+                    self._toast_overlay.add_toast(new_toast(text))
         self._service.flush_stores()
 
     def _safety_net_pump(self) -> bool:

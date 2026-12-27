@@ -6,11 +6,14 @@ from meshcore_console.core.enums import EventType
 from meshcore_console.core.models import UnknownSender
 
 
-def held_message_toast(event_type: str, data: dict) -> str:
-    """What a toast says when a DM can't be read yet, or could be after all."""
+def held_message_toast(event_type: str, data: dict, senders: list[UnknownSender]) -> str | None:
+    """What a toast says when a DM can't be read yet, or could be after all.
+    None if that has changed since: ``senders`` are those we can't read now."""
     if event_type == EventType.MESSAGES_RECOVERED:
         count = data["count"]
         return f"{count} earlier message{'' if count == 1 else 's'} from {data['peer_name']}"
+    if (data["key_prefix"], data["name"]) not in {(s.key_prefix, s.name) for s in senders}:
+        return None
     if data["name"]:
         return f"{data['name']} messaged you. Add them in Peers > Pending to read it."
     return "Someone may be messaging you, but you need their advert. See Channels."
