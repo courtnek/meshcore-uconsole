@@ -824,15 +824,13 @@ class MeshcoreClient(MeshcoreService):
         """Keep a DM addressed to us that openhop_core had no key for.
 
         Addresses are one byte, so about 1 in 256 DMs between others looks like
-        ours too: this is only a likely message, and the UI says so.
+        ours too: this is only a likely message, and the UI says so.  It may come
+        after a disconnect, when no key opens it: then it waits for the next one.
         """
         data = event["data"]
         payload = data.get("payload_hex") or ""
         packet_hash = data.get("packet_hash")
-        self_key = self.get_self_public_key()
-        if not packet_hash or not self_key or payload[:2] != self_key[:2].lower():
-            return
-        if not is_dm_payload(payload):
+        if not packet_hash or not is_dm_payload(payload):
             return
         prefix = payload[2:4]
         held = HeldMessage(packet_hash, event["received_at"], data)

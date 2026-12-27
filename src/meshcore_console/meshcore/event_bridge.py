@@ -74,7 +74,7 @@ def attach_dispatcher_callbacks(
         )
 
     async def on_handled_packet(packet: Any) -> None:
-        """A DM that no contact's key opened.  openhop_core calls this after its
+        """A DM to us (to our first key byte) that no contact's key opened.  openhop_core calls this after its
         routing and duplicate checks and after its handler, which marks the
         packets it could decrypt."""
         in_transit = packet.is_route_direct() and packet.get_path_hash_count() > 0
@@ -82,6 +82,8 @@ def attach_dispatcher_callbacks(
             return
         data = packet_to_dict(packet)
         if data.get("payload_type_name") != PayloadType.TXT_MSG:
+            return
+        if packet.get_payload()[:1] != node.identity.get_public_key()[:1]:
             return
         data["wire_hex"] = packet.write_to().hex()
         received_at = datetime.now(UTC).isoformat()

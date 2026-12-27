@@ -332,12 +332,23 @@ def test_a_recovered_message_keeps_its_place_after_a_restart(me, db_file, monkey
     assert [m.body for m in start(me, db_file, monkeypatch).list_messages()] == shown
 
 
-def test_dms_between_others_are_ignored(client, me) -> None:
+def test_a_dm_processed_after_the_disconnect_is_held(client, me, monkeypatch) -> None:
+    """The last events are handled when the session, and our identity, are gone."""
+    bob = LocalIdentity()
+    session = client._session
+    with monkeypatch.context() as gone:
+        gone.setattr(session, "get_public_key", lambda: None)
+        gone.setattr(session, "open_direct_message", lambda *_: None)
+        deliver(client, dm(bob, me, "hi", 100))
+    deliver(client, advert(bob, "Bob"))
+    assert [m.body for m in client.list_messages()] == ["hi"]
+
+
+def test_dms_between_others_are_ignored(me) -> None:
     other = LocalIdentity()
     while other.get_public_key()[0] == me.get_public_key()[0]:
         other = LocalIdentity()
-    deliver(client, dm(LocalIdentity(), other, "private", 100))
-    assert client.unknown_senders() == []
+    assert hear(me, [], dm_packet(LocalIdentity(), other)) == []
 
 
 def test_a_pending_contact_is_named_and_adding_it_delivers(client, me) -> None:
