@@ -334,6 +334,19 @@ def test_a_contact_to_approve_survives_a_restart(me, db_file, monkeypatch, adver
     assert client.pending_contacts() == {} and client.unknown_senders() == []
 
 
+def test_a_renamed_contact_to_approve_keeps_the_new_name(me, db_file, monkeypatch) -> None:
+    bob = LocalIdentity()
+    client = start(me, db_file, monkeypatch)
+    client._settings.auto_add_contacts = False
+    first, second = advert(bob, "Bob"), advert(bob, "Robert")
+    second["data"]["advert_timestamp"] = first["data"]["advert_timestamp"] + 60
+    deliver(client, dm(bob, me, "hi", 100), first)
+    events = deliver(client, second)
+    assert not of_type(events, EventType.UNKNOWN_SENDER)
+    again = start(me, db_file, monkeypatch)
+    assert list(again.pending_contacts().values()) == ["Robert"]
+
+
 def test_a_dismissed_sender_stays_quiet_when_the_store_is_full(client, me, monkeypatch) -> None:
     monkeypatch.setattr(held_messages, "MAX_HELD", 1)
     bob = LocalIdentity()

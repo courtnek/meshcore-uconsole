@@ -881,9 +881,12 @@ class MeshcoreClient(MeshcoreService):
     def _name_unknown_sender(self, public_key: str) -> None:
         """Find the held DMs of a contact that is waiting to be added."""
         for held in self._held_messages.for_sender(public_key[:2]):
-            if self._unreadable.get(held.packet_hash) == public_key:
-                continue
-            if self._session.open_direct_message(held.data["payload_hex"], public_key):
+            # One already named gets the newer advert.
+            if self._unreadable.get(
+                held.packet_hash
+            ) == public_key or self._session.open_direct_message(
+                held.data["payload_hex"], public_key
+            ):
                 self._note_unreadable(held.packet_hash, public_key)
 
     def _recover_from_known_peers(self) -> None:
