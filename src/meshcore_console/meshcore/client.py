@@ -194,7 +194,7 @@ class MeshcoreClient(MeshcoreService):
         self._connect_lock = threading.RLock()
         self._pending_contacts: dict[str, MeshEventDict] = {}
         self._advert_timestamps: dict[str, int] = {}  # newest advert per public key
-        # Held DMs heard since the start, or named since: packet hash -> their
+        # Held DMs that are named, or heard since the start: packet hash -> their
         # sender's key if a pending contact's opens them, else its first byte (hex)
         self._unreadable: dict[str, str] = {}
         self._dismissed_senders: set[str] = set()  # the same keys and first bytes
@@ -222,6 +222,11 @@ class MeshcoreClient(MeshcoreService):
         self._channels: dict[str, Channel] = self._load_channels()
         self._peers: dict[str, Peer] = self._peer_store.get_all()
         self._sync_channel_secrets_to_ui()
+        for packet_hash, advert in self._held_messages.sender_adverts().items():
+            key = advert["public_key"]
+            if self._peer_name_for_key(key) is None:
+                self._pending_contacts[key] = advert
+                self._unreadable[packet_hash] = key
         self._settings = self._settings_store.load()
         if node_name != "uconsole-node":
             self._settings.node_name = node_name
@@ -853,6 +858,12 @@ class MeshcoreClient(MeshcoreService):
         """Remember whose a held DM is (key or first byte); announce somebody new."""
         known = self._senders_we_cannot_read()
         self._unreadable[packet_hash] = sender
+        if contact := self._pending_contacts.get(sender):
+            hops = contact.get("path_hops") or hops_from_path(
+                contact.get("inbound_path"), contact.get("path_len_encoded")
+            )
+            advert = {**contact, "public_key": sender, "path_hops": hops, "inbound_path": None}
+            self._held_messages.name_sender(packet_hash, advert)
         for key, unknown in self._senders_we_cannot_read().items():
             if key not in known and key not in self._dismissed_senders:
                 self._append_event(

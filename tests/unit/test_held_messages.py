@@ -311,6 +311,29 @@ def test_a_pending_contact_is_named_after_a_restart(me, db_file, monkeypatch) ->
     assert [d["name"] for d in of_type(events, EventType.UNKNOWN_SENDER)] == ["Bob"]
 
 
+@pytest.mark.parametrize("advert_first", [False, True])
+def test_a_contact_to_approve_survives_a_restart(me, db_file, monkeypatch, advert_first) -> None:
+    bob = LocalIdentity()
+    client = start(me, db_file, monkeypatch)
+    client._settings.auto_add_contacts = False
+    heard = advert(bob, "Bob")
+    heard["data"].update(inbound_path=b"\xa1\xb2", path_len_encoded=2)
+    events = [dm(bob, me, "hi", 100), heard]
+    deliver(client, *(reversed(events) if advert_first else events))
+
+    client = start(me, db_file, monkeypatch)
+    client._settings.auto_add_contacts = False
+    key = bob.get_public_key().hex()
+    assert client.pending_contacts() == {key: "Bob"}
+    assert [s.name for s in client.unknown_senders()] == ["Bob"]
+    assert client.add_pending_contact(key)
+    (message,) = client.list_messages()
+    assert message.body == "hi" and "sender_advert" not in message.packet_data
+    assert client.list_peers()[0].last_path == ["a1", "b2"]
+    client = start(me, db_file, monkeypatch)
+    assert client.pending_contacts() == {} and client.unknown_senders() == []
+
+
 def test_a_dismissed_sender_stays_quiet_when_the_store_is_full(client, me, monkeypatch) -> None:
     monkeypatch.setattr(held_messages, "MAX_HELD", 1)
     bob = LocalIdentity()

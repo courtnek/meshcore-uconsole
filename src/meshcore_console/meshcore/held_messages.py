@@ -59,7 +59,27 @@ class HeldMessageStore:
             "WHERE sender_prefix = ? ORDER BY id",
             (sender_prefix,),
         ).fetchall()
-        return [HeldMessage(row[0], row[1], json.loads(row[2])) for row in rows]
+        held = [HeldMessage(row[0], row[1], json.loads(row[2])) for row in rows]
+        for message in held:
+            message.data.pop("sender_advert", None)
+        return held
+
+    def name_sender(self, packet_hash: str, advert: dict) -> None:
+        """Keep the advert of a contact waiting to be added whose key opens this."""
+        self._conn.execute(
+            "UPDATE held_messages SET data = json_set(data, '$.sender_advert', json(?)) "
+            "WHERE packet_hash = ?",
+            (json.dumps(advert, default=str), packet_hash),
+        )
+        self._conn.commit()
+
+    def sender_adverts(self) -> dict[str, dict]:
+        """The adverts kept by name_sender(), by packet hash."""
+        rows = self._conn.execute(
+            "SELECT packet_hash, json_extract(data, '$.sender_advert') FROM held_messages "
+            "WHERE json_extract(data, '$.sender_advert') IS NOT NULL ORDER BY id"
+        ).fetchall()
+        return {row[0]: json.loads(row[1]) for row in rows}
 
     def remove(self, packet_hashes: list[str]) -> None:
         self._conn.executemany(
